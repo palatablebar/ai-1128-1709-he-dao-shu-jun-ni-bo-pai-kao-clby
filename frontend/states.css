@@ -13,6 +13,12 @@ a { color: inherit; }
 .tools { grid-area: tools; }
 .kpis { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 3px; margin: 0; }
 .plot-panel { grid-area: plot; min-width: 0; }
+.settlement-panel { grid-area: settlement; }
+#settlement-form { display: flex; gap: 3px; margin-top: 12px; flex-wrap: wrap; align-items: center; }
+#settlement-release { width: 80px; }
+#intake-form { display: flex; gap: 3px; margin-top: 12px; flex-wrap: wrap; align-items: flex-start; }
+#intake-text { flex: 1 1 100%; font-family: ui-monospace, monospace; font-size: 11px; resize: vertical; }
+#intake-result,#settlement-issued { display: block; margin-top: 9px; color: var(--good); font-weight: 700; font-size: 11px; }
 .list-panel { grid-area: queue; }
 .detail-panel { grid-area: detail; }
 .evidence-panel { grid-area: proof; }
@@ -44,7 +50,7 @@ input, select { padding: 6px 9px; border: 1px solid #31565a; background-color: #
   .nav-note { display: none; }
   .kpis { gap: 6px; }
   .kpi { padding: 8px 6px; }
-  .plot-panel,.list-panel,.detail-panel,.evidence-panel { padding: 12px !important; }
+  .plot-panel,.list-panel,.detail-panel,.evidence-panel,.settlement-panel { padding: 12px !important; }
   .footer { gap: 8px; }
 }
 @media (prefers-reduced-motion: reduce) { html { scroll-behavior: auto; } }

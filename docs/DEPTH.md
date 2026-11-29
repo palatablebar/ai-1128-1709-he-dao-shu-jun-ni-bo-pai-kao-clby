@@ -14,6 +14,7 @@
 | M6 | 工位和容量分派 | dock_sked | `src/bargebill/dock_sked/service.py` `src/bargebill/dock_sked/contracts.py` | `tests/test_dock_sked.py` |
 | M7 | 渠道会计和历史效果回放 | dredge_balance | `src/bargebill/dredge_balance/service.py` `src/bargebill/dredge_balance/contracts.py` | `tests/test_dredge_balance.py` |
 | M8 | 签发事务、重试与归档 | berth_register | `src/bargebill/berth_register/service.py` `src/bargebill/berth_register/contracts.py` | `tests/test_berth_register.py` |
+| M9 | 实绩录入、停航扣时与结算单 | berth_settlement | `src/bargebill/berth_settlement/service.py` `src/bargebill/berth_settlement/register.py` `src/bargebill/berth_settlement/timepartition.py` | `tests/test_berth_settlement.py` |
 
 ## 边界复核
 
@@ -30,4 +31,9 @@
 | TRAP-54 | 批推理顺序影响个单结果 | `src/bargebill/mooring_poisson/service.py` | `tests/test_mooring_poisson.py::test_trap_54_batch_order_does_not_change_a_forecast` |
 | TRAP-19 | 裁决顺序随输入排序变化 | `src/bargebill/dock_sked/service.py` | `tests/test_dock_sked.py::test_trap_19_priority_is_order_independent` |
 | TRAP-23 | 隔离窗边界被重复归档 | `src/bargebill/tide_clearance/service.py` | `tests/test_tide_clearance.py::test_trap_23_embargo_membership_is_half_open` |
+| TRAP-61 | 停航吞掉慢卸、或慢卸假托停航 | `src/bargebill/berth_settlement/timepartition.py` | `tests/test_berth_settlement.py::test_overlap_with_normal_unloading_is_charged_not_deducted` |
+| TRAP-62 | 停航扣到实占之外或无凭据时段 | `src/bargebill/berth_settlement/service.py` | `tests/test_berth_settlement.py::test_stoppage_outside_occupancy_is_not_deducted` |
+| TRAP-63 | 缺同类回验却按总体误差结算 | `src/bargebill/berth_settlement/basis.py` | `tests/test_berth_settlement.py::test_accrued_line_without_same_cohort_backcheck` |
+| TRAP-64 | 晚到实绩改写已签结算单 | `src/bargebill/berth_settlement/register.py` | `tests/test_berth_settlement.py::test_signed_statement_is_immutable_and_supplementary_adds_only_new_orders` |
+| TRAP-65 | 停航与卸载重叠重复扣时 | `src/bargebill/berth_settlement/timepartition.py` | `tests/test_berth_settlement.py::test_interval_union_never_double_counts_overlapping_reports` |
 | TRAP-26 | 旧版本覆盖签发 | `src/bargebill/berth_register/service.py` | `tests/test_berth_register.py::test_trap_26_stale_version_preserves_signed_document` |

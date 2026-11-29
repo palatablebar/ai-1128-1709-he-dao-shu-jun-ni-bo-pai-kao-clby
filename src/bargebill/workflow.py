@@ -12,7 +12,9 @@ from .dock_sked.contracts import TidalBerthSheetCapacity
 from .dock_sked.service import prepare_tidal_berth_sheet, propose_tidal_berth_sheet_line
 from .dredge_balance.service import compare, districts, tidal_berth_sheet_physical_readout, balance_tidal_berth_sheet
 from .berth_register.export import digest
-from .settings import AREA_LIMIT, CHANNELS, CHANNEL_LIMITS, DEFAULT_BUDGET, SIGNALS, TARGET_NAME
+from .berth_settlement.basis import signed_settlement_basis
+from .berth_settlement.csvio import load_settlement_inputs
+from .settings import AREA_LIMIT, CHANNELS, CHANNEL_LIMITS, DEFAULT_BUDGET, MIN_GROUP, SETTLEMENT_CUTOFF, SIGNALS, TARGET_NAME
 from .settings import EVALUATION_END, FREEZE, VALIDATION_START, EMBARGO_HOURS, MODEL_LABEL, CAPACITY_LABEL
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -22,6 +24,7 @@ class TidalBerthSheetDesk:
     def __init__(self, records=ROOT / 'sample_data', manifest_correction_window=None):
         self.manifest_correction_window = manifest_correction_window or ManifestCorrectionWindow(VALIDATION_START, EVALUATION_END, FREEZE, EMBARGO_HOURS)
         self.barge_manifest_intake, berthing_receipts, self.berthing_receipt_rejections = load_barge_manifest_packet(records)
+        self.settlement_inputs = load_settlement_inputs(records)
         self.barge_manifest_population = reconstruct_barge_manifest_history(self.barge_manifest_intake.records, berthing_receipts, self.manifest_correction_window)
         self.dock_stay_estimate_model = fit(self.barge_manifest_population.dock_stay_estimate_training)
         self.tide_clearance_report = replay_tidal_berth_sheet(self.dock_stay_estimate_model, self.barge_manifest_population.tide_clearance_holdout)
@@ -47,9 +50,11 @@ class TidalBerthSheetDesk:
         rows = []
         for item in tidal_berth_sheet.rows:
             key = item.propose_tidal_berth_sheet_line.key
-            rows.append({**item.barge_manifest_reference(), **self.forecasts[key].serialize(),
+            forecast = self.forecasts[key]
+            rows.append({**item.barge_manifest_reference(), **forecast.serialize(),
                          'revision': self.active_barge_manifests[key].manifest_revision, 'impact': self.active_barge_manifests[key].dredge_rank,
-                         'operational_evidence': tidal_berth_sheet_physical_readout(self.active_barge_manifests[key], self.forecasts[key].chosen, item, self.dock_stay_estimate_model.barge_manifest_reference)})
+                         'settlement_basis': signed_settlement_basis(self.active_barge_manifests[key], forecast.chosen, self.tide_clearance_report),
+                         'operational_evidence': tidal_berth_sheet_physical_readout(self.active_barge_manifests[key], forecast.chosen, item, self.dock_stay_estimate_model.barge_manifest_reference)})
         return {'budget': budget, 'freeze': self.manifest_correction_window.manifest_correction_frozen_at.isoformat(), 'audit': audit,
                 'model_validated': self.tide_clearance_report.usable, 'rows': rows, 'districts': districts(tidal_berth_sheet)}
 
@@ -59,10 +64,41 @@ class TidalBerthSheetDesk:
                 'replay': self.replay(budget), 'dataset': self.barge_manifest_population.counts(),
                 'model': MODEL_LABEL, 'capacity_label': CAPACITY_LABEL, 'target': TARGET_NAME, 'channels': CHANNELS}
 
+    def ingest_settlement_inputs(self, kind, text):
+        """Validate and fold field records into the live settlement workbook."""
+        from .berth_settlement.contracts import SettlementInputRejection
+        from .berth_settlement.csvio import import_stoppages, import_work_actuals
+        parser = import_work_actuals if kind == 'actuals' else import_stoppages
+        records, rejections, retries = parser(text)
+        before = self.settlement_inputs
+        merged = self.settlement_inputs.merge(
+            kind, records, [SettlementInputRejection(line, key, reason) for line, key, reason in rejections], retries)
+        self.settlement_inputs = merged
+        conflicts = [{'key': row.key, 'reason': row.reason} for row in merged.rejections[len(before.rejections) + len(rejections):]]
+        return {'kind': kind, 'accepted': len(records), 'retries': retries,
+                'rejected': [{'line': line, 'key': key, 'reason': reason} for line, key, reason in rejections],
+                'conflicts': conflicts, 'counts': merged.counts()}
+
+    def cohort_backcheck(self):
+        """Current same-cohort error bands, used only to release accrued lines."""
+        return {cohort: {'tolerance_half_hours': metrics.dock_stay_estimate_error_width,
+                         'count': metrics.count, 'error_metric': self.tide_clearance_report.metric}
+                for cohort, metrics in self.tide_clearance_report.groups.items()
+                if metrics.count >= MIN_GROUP and metrics.dock_stay_estimate_error_width is not None}
+
+    def settlement_preview(self, plan, cutoff=None, settled_before=(), kind='settlement'):
+        """Settlement lines for a signed plan; the digest is added by the register."""
+        from .berth_settlement.service import settle_release
+        return settle_release(plan, self.settlement_inputs, cutoff or SETTLEMENT_CUTOFF,
+                              settled_before, release_version=None, kind=kind,
+                              cohort_backcheck=self.cohort_backcheck())
+
     def survey(self):
         return {'counts': self.barge_manifest_population.counts(), 'retries': self.barge_manifest_intake.barge_manifest_retries,
                 'rejected': [asdict(entry) for entry in self.barge_manifest_intake.barge_manifest_rejections],
-                'invalid_receipts': [asdict(entry) for entry in self.berthing_receipt_rejections]}
+                'invalid_receipts': [asdict(entry) for entry in self.berthing_receipt_rejections],
+                'settlement_inputs': self.settlement_inputs.counts(),
+                'settlement_rejected': [asdict(entry) for entry in self.settlement_inputs.rejections]}
 
     def detail(self, key):
         if key not in self.active_barge_manifests:

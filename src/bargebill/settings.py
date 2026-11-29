@@ -23,3 +23,4 @@ EMBARGO_HOURS = 48
 VALIDATION_START = datetime.fromisoformat('2026-09-16T00:00:00+00:00')
 EVALUATION_END = datetime.fromisoformat('2026-10-10T00:00:00+00:00')
 FREEZE = datetime.fromisoformat('2026-10-15T12:00:00+00:00')
+SETTLEMENT_CUTOFF = datetime.fromisoformat('2026-10-17T12:00:00+00:00')

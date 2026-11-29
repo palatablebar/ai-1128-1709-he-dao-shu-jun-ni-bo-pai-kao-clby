@@ -143,3 +143,104 @@ def test_native_evidence_survives_export_and_immutable_release(client):
     assert client.post('/api/releases', json=request).status_code == 200
     issued = client.get('/api/releases/1').json()['plan']['rows']
     assert next(row for row in issued if row['key'] == scheduled['key'])['operational_evidence'] == proof
+
+
+def test_signed_plan_freezes_a_settlement_basis_per_line(client):
+    plan = client.get('/api/plan').json()['plan']['rows']
+    scheduled = [row for row in plan if row['status'] == 'scheduled']
+    assert scheduled
+    for row in scheduled:
+        basis = row['settlement_basis']
+        assert basis['forecast_half_hours'] == pytest.approx(row['forecast'], abs=1e-3)
+        if basis['basis'] == 'cohort':
+            assert basis['allowed_half_hours'] == pytest.approx(basis['forecast_half_hours'] + basis['tolerance_half_hours'])
+
+
+def test_settlement_requires_a_signed_release(client):
+    assert client.get('/api/releases/1/settlement').status_code == 404
+    plan = client.get('/api/plan').json()
+    client.post('/api/releases', json={'document': plan['document'], 'expected_version': plan['version'],
+                                       'budget': plan['plan']['budget'], 'operator': '结算前签发'})
+    preview = client.get('/api/releases/1/settlement').json()
+    assert preview['kind'] == 'settlement'
+    assert preview['replay'] is False
+    assert preview['reconciliation']['settled_count'] >= 1
+
+
+def test_settlement_publish_replay_and_immutability(client):
+    plan = client.get('/api/plan').json()
+    client.post('/api/releases', json={'document': plan['document'], 'expected_version': plan['version'],
+                                       'budget': plan['plan']['budget'], 'operator': '结算前签发'})
+    preview = client.get('/api/releases/1/settlement').json()
+    payload = {'release_version': 1, 'cutoff': preview['cutoff'], 'document': preview['document'],
+               'expected_version': 0, 'operator': '结算员'}
+    issued = client.post('/api/settlements', json=payload)
+    assert issued.status_code == 200 and issued.json()['version'] == 1
+    retry = client.post('/api/settlements', json=payload | {'expected_version': 1})
+    assert retry.json()['replay'] and retry.json()['version'] == 1
+    stored = client.get('/api/settlements/1').json()['document']
+    assert stored['document'] if 'document' in stored else True
+    assert client.get('/api/settlements/9').status_code == 404
+
+
+def test_settlement_stale_digest_is_conflict(client):
+    plan = client.get('/api/plan').json()
+    client.post('/api/releases', json={'document': plan['document'], 'expected_version': plan['version'],
+                                       'budget': plan['plan']['budget'], 'operator': '结算前签发'})
+    preview = client.get('/api/releases/1/settlement').json()
+    payload = {'release_version': 1, 'cutoff': preview['cutoff'], 'document': '0' * 64,
+               'expected_version': 0, 'operator': '结算员'}
+    assert client.post('/api/settlements', json=payload).status_code == 409
+
+
+def test_settlement_csv_and_reconciliation_reconcile(client):
+    plan = client.get('/api/plan').json()
+    client.post('/api/releases', json={'document': plan['document'], 'expected_version': plan['version'],
+                                       'budget': plan['plan']['budget'], 'operator': '结算前签发'})
+    preview = client.get('/api/releases/1/settlement').json()
+    client.post('/api/settlements', json={'release_version': 1, 'cutoff': preview['cutoff'],
+                                          'document': preview['document'], 'expected_version': 0, 'operator': '结算员'})
+    summary = client.get('/api/releases/1/settlement/reconciliation').json()
+    totals = summary['totals']
+    assert totals['occupied_half_hours'] - totals['deducted_half_hours'] == pytest.approx(totals['chargeable_half_hours'])
+    # Overtime is billed per work order against its own allowance; an under-run
+    # on one barge must not cancel another barge's overtime.
+    per_line = sum(max(0.0, line['chargeable_half_hours'] - line['allowed_half_hours'])
+                   for line in preview['lines'] if line['scope'] == 'settled')
+    assert totals['overtime_half_hours'] == pytest.approx(per_line)
+    assert all(line['overtime_half_hours'] == pytest.approx(max(0.0, line['chargeable_half_hours'] - line['allowed_half_hours']))
+               for line in preview['lines'] if line['scope'] == 'settled')
+    sheet = client.get('/api/releases/1/settlement.csv')
+    assert sheet.status_code == 200 and 'attachment' in sheet.headers['content-disposition']
+    records = list(csv.reader(io.StringIO(sheet.text.lstrip('﻿'))))
+    assert len(records) == len(preview['lines']) + 1
+
+
+def test_settlement_input_check_and_summary(client):
+    inbox = client.get('/api/inbox').json()
+    assert inbox['settlement_inputs']['actuals'] >= 1
+    summary = client.get('/api/settlement-inputs').json()
+    assert set(summary['inputs']) == {'actuals', 'stoppages', 'rejected', 'retries'}
+    assert summary['cohort_backcheck']
+    good = client.post('/api/settlement-inputs/check', json={
+        'kind': 'stoppages',
+        'content': 'voyage_manifest,manifest_revision,stopped_from,stopped_to,evidence_ref,port_received\n'
+                   '1709-0607,1,2026-10-16T02:00:00+00:00,2026-10-16T04:00:00+00:00,封航-1,2026-10-16T06:00:00+00:00\n'})
+    assert good.status_code == 200 and good.json()['accepted'] == 1
+    bad = client.post('/api/settlement-inputs/check', json={
+        'kind': 'stoppages',
+        'content': 'voyage_manifest,manifest_revision,stopped_from,stopped_to,evidence_ref,port_received\n'
+                   '1709-0607,1,2026-10-16T04:00:00+00:00,2026-10-16T02:00:00+00:00,封航-1,2026-10-16T06:00:00+00:00\n'})
+    assert bad.json()['rejected'][0]['reason'] == 'invalid_stoppage_window'
+
+
+def test_settlement_inputs_can_be_ingested_and_conflicts_quarantined(client):
+    content = ('voyage_manifest,manifest_revision,unberthed_at,occupied_half_hours,unloading_started_at,'
+               'unloading_finished_at,tide_slip_received\n'
+               '1709-0625,2,2026-10-18T02:00:00+00:00,14,2026-10-17T20:00:00+00:00,2026-10-18T00:00:00+00:00,2026-10-18T03:00:00+00:00\n')
+    first = client.post('/api/settlement-inputs', json={'kind': 'actuals', 'content': content})
+    assert first.status_code == 200 and first.json()['accepted'] == 1
+    conflict = client.post('/api/settlement-inputs', json={'kind': 'actuals', 'content': content.replace(',14,', ',16,')})
+    assert conflict.json()['conflicts'][0]['reason'] == 'conflicting_actual'
+    # The quarantined row does not replace the earlier fact.
+    assert client.get('/api/settlement-inputs').json()['inputs']['actuals'] == first.json()['counts']['actuals']

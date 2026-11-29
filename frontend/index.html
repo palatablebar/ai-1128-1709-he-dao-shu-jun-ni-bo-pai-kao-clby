@@ -2,7 +2,7 @@
 <html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>河道疏浚泥驳排靠</title><link rel="stylesheet" href="/assets/boards.css"><link rel="stylesheet" href="/assets/drawing.css"><link rel="stylesheet" href="/assets/cards.css"><link rel="stylesheet" href="/assets/flows.css"><link rel="stylesheet" href="/assets/ledger.css"><link rel="stylesheet" href="/assets/states.css">
 <script type="module" src="/assets/workbench.js"></script></head>
-<body><main class="shell"><nav class="nav" aria-label="工作区"><span class="brand">河道调度席</span><a href="#chart">业务分布</a><a href="#queue">今日靠泊单</a><a href="#evidence-section">签发记录</a><span class="nav-note">航务工班值班长</span></nav>
+<body><main class="shell"><nav class="nav" aria-label="工作区"><span class="brand">河道调度席</span><a href="#chart">业务分布</a><a href="#queue">今日靠泊单</a><a href="#settlement">结算对账</a><a href="#evidence-section">签发记录</a><span class="nav-note">航务工班值班长</span></nav>
 <header class="mast"><p class="desk">航务工班值班长 / 泊松广义线性回归</p><h1>河道疏浚泥驳排靠</h1></header>
 <section class="tools" aria-label="计划设置">
       <form id="plan-form"><label for="budget">作业班额度</label><input id="budget" name="budget" type="number" min="0" max="150" value="17" required>
@@ -18,6 +18,20 @@
       <div class="panel-head"><h2 id="evidence-heading">班组与潮窗余位</h2></div><div class="details" id="evidence"></div>
       <form id="signature"><label><span>签发人</span> <input id="operator" maxlength="40" required autocomplete="name"></label>
         <button class="primary" id="publish" type="submit" disabled>登记签发</button></form><output id="issued" aria-live="polite"></output></section>
+<section class="panel settlement-panel" id="settlement" aria-labelledby="settlement-heading">
+      <div class="panel-head"><h2 id="settlement-heading">结算对账</h2><span id="settlement-scope"></span></div>
+      <div class="details" id="settlement-body"></div>
+      <p id="settlement-note" role="status"></p>
+      <form id="settlement-form"><label for="settlement-release">签发版本</label><input id="settlement-release" type="number" min="1" value="1" required>
+        <label><span>结算人</span> <input id="settlement-operator" maxlength="40" required autocomplete="name"></label>
+        <button class="primary" id="settlement-publish" type="submit" disabled>登记结算</button>
+        <a id="settlement-csv" href="/api/releases/1/settlement.csv" download hidden>导出结算单</a></form>
+      <output id="settlement-issued" aria-live="polite"></output>
+      <form id="intake-form"><label for="intake-kind">实绩类型</label>
+        <select id="intake-kind"><option value="actuals">离泊/卸载实绩</option><option value="stoppages">停航记录</option></select>
+        <label for="intake-text">CSV 文本</label><textarea id="intake-text" rows="3" placeholder="粘贴原始列或通用列名的 CSV"></textarea>
+        <button class="primary" id="intake-submit" type="submit">录入实绩</button></form>
+      <output id="intake-result" aria-live="polite"></output></section>
 <section class="panel list-panel" id="queue" aria-labelledby="queue-heading">
       <div class="panel-head"><h2 id="queue-heading">今日靠泊单</h2><span id="shown"></span>
         <select id="filter" aria-label="按去向筛选"><option value="all">全部去向</option><option value="scheduled">已安排</option><option value="queued">候补</option><option value="held">留置</option></select></div>

@@ -7,7 +7,10 @@ from .barge_manifests.service import import_barge_manifests
 from .berth_register.export import export_tidal_berth_sheet_csv
 from .berth_register.service import mooring_register_history, sign_tidal_berth_sheet
 from .berth_register.storage import MooringRegister
-from .settings import DEFAULT_BUDGET, TITLE
+from .berth_settlement.register import (list_settlements, preview_settlement, read_settlement,
+                                        reconciliation_by_release, sign_settlement)
+from .berth_settlement.storage import SettlementRegister
+from .settings import DEFAULT_BUDGET, SETTLEMENT_CUTOFF, TITLE
 from .workflow import TidalBerthSheetDesk
 
 
@@ -32,7 +35,22 @@ def build_parser():
     issue.add_argument('--expect', type=int, required=True)
     issue.add_argument('--document', required=True)
     issue.add_argument('--operator', required=True)
+    settle = commands.add_parser('settle', help='按实绩与冻结依据结算已签泥驳')
+    settle.add_argument('--release', type=int, required=True, help='已签计划版本')
+    settle.add_argument('--cutoff', type=str, help='现场记录的接收截止时刻（ISO 8601，含时区）')
+    settle.add_argument('--publish', action='store_true', help='按预览摘要登记结算单')
+    settle.add_argument('--expect', type=int, help='结算台账版本（--publish 时必填）')
+    settle.add_argument('--document', help='预览返回的结算摘要（--publish 时必填）')
+    settle.add_argument('--operator', help='当班结算人（--publish 时必填）')
+    settled = commands.add_parser('settlements', help='查看结算台账')
+    settled.add_argument('--show', type=int, help='读取单张结算单')
+    settled.add_argument('--reconcile', type=int, help='按签发版本汇总对账')
     return parser
+
+
+def settlement_cutoff(args):
+    from datetime import datetime
+    return datetime.fromisoformat(args.cutoff) if args.cutoff else SETTLEMENT_CUTOFF
 
 
 def present_plan(tidal_berth_sheet_desk, args):
@@ -50,8 +68,16 @@ def run(args):
         result = import_barge_manifests(args.file.read_text(encoding='utf-8-sig'))
         return {'accepted': len(result.records), 'retries': result.barge_manifest_retries,
                 'rejected': [{'line': row.line, 'key': row.key, 'reason': row.reason} for row in result.barge_manifest_rejections]}
+    mooring_register = MooringRegister(args.state)
     if args.task == 'history':
-        return mooring_register_history(MooringRegister(args.state))
+        return mooring_register_history(mooring_register)
+    if args.task == 'settlements':
+        register = SettlementRegister(mooring_register)
+        if args.show:
+            return read_settlement(register, args.show)
+        if args.reconcile:
+            return reconciliation_by_release(register, args.reconcile)
+        return list_settlements(register)
     tidal_berth_sheet_desk = TidalBerthSheetDesk(args.data) if args.data else TidalBerthSheetDesk()
     if args.task == 'inbox':
         return tidal_berth_sheet_desk.survey()
@@ -64,7 +90,19 @@ def run(args):
         return result
     if args.task == 'plan':
         return present_plan(tidal_berth_sheet_desk, args)
-    return sign_tidal_berth_sheet(MooringRegister(args.state), tidal_berth_sheet_desk.tidal_berth_sheet(args.budget), args.document, args.expect, args.operator)
+    if args.task == 'settle':
+        register = SettlementRegister(mooring_register)
+        cutoff = settlement_cutoff(args)
+        if not args.publish:
+            return preview_settlement(register, mooring_register, args.release, tidal_berth_sheet_desk.settlement_inputs,
+                                      cutoff, tidal_berth_sheet_desk.cohort_backcheck())
+        for field in ('expect', 'document', 'operator'):
+            if getattr(args, field) is None:
+                raise ValueError(f'missing_{field}')
+        return sign_settlement(register, mooring_register, args.release, tidal_berth_sheet_desk.settlement_inputs,
+                               cutoff, args.document, args.expect, args.operator,
+                               tidal_berth_sheet_desk.cohort_backcheck())
+    return sign_tidal_berth_sheet(mooring_register, tidal_berth_sheet_desk.tidal_berth_sheet(args.budget), args.document, args.expect, args.operator)
 
 
 def main():

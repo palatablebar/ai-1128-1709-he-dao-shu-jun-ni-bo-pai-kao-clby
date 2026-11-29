@@ -12,6 +12,15 @@ docker compose exec -T app pytest -q
 
 打开 [业务工作台](http://127.0.0.1:19748/)。选一张待办单据看读数、模型依据和去向，修改额度后重算，核对签发结果和 CSV。
 
+## 结算
+
+签发后把离泊、卸载和停航实绩录入结算工作台，按签发时冻结的预测与同类回验误差结算超时。停航只扣有凭据且在实占内的时段，与慢卸重叠时按超出量判定计责；缺同类回验先挂账，晚到记录走补结，已签结算单不改写。
+
+```sh
+docker compose exec -T app python -m bargebill.cli settle --release 1
+docker compose exec -T app python -m bargebill.cli settlements --reconcile 1
+```
+
 ## 接口
 
 | 路径 | 结果 |
@@ -25,5 +34,13 @@ docker compose exec -T app pytest -q
 | `GET /api/plan.csv` | 导出全量去向 |
 | `POST /api/releases` | 提交 `budget`、`document`、`expected_version`、`operator` 签发 |
 | `GET /api/releases/{version}` | 固定版本的完整计划 |
+| `GET /api/releases/{version}/settlement` | 按实绩的结算预览（实占、扣时、计责） |
+| `GET /api/releases/{version}/settlement/reconciliation` | 按签发版本汇总的各结算单对账 |
+| `GET /api/releases/{version}/settlement.csv` | 导出逐行对账结算单 |
+| `POST /api/settlements` | 提交 `release_version`、`cutoff`、`document`、`expected_version`、`operator` 登记结算 |
+| `GET /api/settlements/{version}` | 读取固定版本的结算单 |
+| `POST /api/settlement-inputs/check` | 校验实绩或停航 CSV 文本，返回可接受和隔离数量 |
+| `POST /api/settlement-inputs` | 录入实绩或停航 CSV（body `kind` 为 `actuals` 或 `stoppages`） |
+| `GET /api/settlement-inputs` | 已载入实绩、停航、隔离行与同类回验可用性 |
 
 [数据与模型约定](docs/SPEC.md) · [模块与边界](docs/DEPTH.md) · [运行和签发](docs/OPERATIONS.md) · [样例数据](sample_data/README.md)。

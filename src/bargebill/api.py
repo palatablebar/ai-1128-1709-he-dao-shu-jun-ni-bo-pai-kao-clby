@@ -1,4 +1,6 @@
 import os
+from dataclasses import asdict
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Query, Request
@@ -10,7 +12,8 @@ from .berth_register.contracts import PublishError, StalePlan
 from .berth_register.export import export_tidal_berth_sheet_csv
 from .berth_register.service import compare_mooring_register_entries, active_barge_manifests, summarize_mooring_register, mooring_register_history, sign_tidal_berth_sheet, read_mooring_register
 from .berth_register.storage import MooringRegister
-from .settings import DEFAULT_BUDGET, TITLE
+from .berth_settlement.storage import SettlementRegister
+from .settings import DEFAULT_BUDGET, SETTLEMENT_CUTOFF, TITLE
 from .workflow import TidalBerthSheetDesk
 
 
@@ -19,6 +22,19 @@ def _versions(tidal_berth_sheet_desk):
     return [rows for key, rows in sorted(index_barge_manifests(tidal_berth_sheet_desk.barge_manifest_intake.records).items()) if key in tidal_berth_sheet_desk.active_barge_manifests]
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
+
+class SettlementInputCheck(BaseModel):
+    kind: str = Field(pattern=r'^(actuals|stoppages)$')
+    content: str = Field(max_length=262144)
+
+
+class SettlementRequest(BaseModel):
+    release_version: StrictInt = Field(ge=1)
+    expected_version: StrictInt = Field(ge=0)
+    cutoff: datetime | None = None
+    document: str = Field(pattern=r'^[0-9a-f]{64}$')
+    operator: str = Field(min_length=1, max_length=40)
+
 
 class PublishRequest(BaseModel):
     budget: StrictInt = Field(ge=0, le=150)
@@ -183,6 +199,95 @@ def create_app(tidal_berth_sheet_desk=None, mooring_register=None):
         if data is None:
             raise HTTPException(404, '未找到签发版本')
         return data
+
+    @app.post('/api/settlement-inputs/check')
+    def check_settlement_inputs(request: SettlementInputCheck):
+        from .berth_settlement.contracts import SettlementInputError
+        from .berth_settlement.csvio import import_stoppages, import_work_actuals
+        parser = import_work_actuals if request.kind == 'actuals' else import_stoppages
+        try:
+            records, rejections, retries = parser(request.content)
+        except (SettlementInputError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+        return {'kind': request.kind, 'accepted': len(records), 'retries': retries,
+                'rejected': [{'line': line, 'key': key, 'reason': reason} for line, key, reason in rejections]}
+
+    @app.post('/api/settlement-inputs')
+    def ingest_settlement_inputs(request: SettlementInputCheck):
+        from .berth_settlement.contracts import SettlementInputError
+        try:
+            return tidal_berth_sheet_desk.ingest_settlement_inputs(request.kind, request.content)
+        except (SettlementInputError, ValueError) as exc:
+            raise HTTPException(422, str(exc)) from exc
+
+    @app.get('/api/settlement-inputs')
+    def settlement_inputs():
+        return {'inputs': tidal_berth_sheet_desk.settlement_inputs.counts(),
+                'rejected': [asdict(entry) for entry in tidal_berth_sheet_desk.settlement_inputs.rejections],
+                'cohort_backcheck': tidal_berth_sheet_desk.cohort_backcheck()}
+
+    @app.get('/api/settlements')
+    def settlements(limit: int = Query(30, ge=1, le=100), before: int | None = Query(None, ge=1)):
+        from .berth_settlement.register import active_settlements, list_settlements
+        return {'version': active_settlements(SettlementRegister(mooring_register)), 'items': list_settlements(SettlementRegister(mooring_register), limit, before)}
+
+    @app.get('/api/releases/{version}/settlement')
+    def release_settlement_preview(version: int, cutoff: datetime | None = None):
+        from .berth_settlement.contracts import SettlementError
+        from .berth_settlement.register import preview_settlement
+        try:
+            return preview_settlement(SettlementRegister(mooring_register), mooring_register, version,
+                                      tidal_berth_sheet_desk.settlement_inputs, cutoff or SETTLEMENT_CUTOFF,
+                                      tidal_berth_sheet_desk.cohort_backcheck())
+        except SettlementError as exc:
+            raise HTTPException(404 if str(exc) == 'release_not_found' else 422, str(exc)) from exc
+
+    @app.get('/api/releases/{version}/settlement.csv')
+    def release_settlement_csv(version: int, cutoff: datetime | None = None):
+        from .berth_settlement.contracts import SettlementError
+        from .berth_settlement.csvio import export_settlement_csv
+        from .berth_settlement.register import preview_settlement
+        try:
+            statement = preview_settlement(SettlementRegister(mooring_register), mooring_register, version,
+                                           tidal_berth_sheet_desk.settlement_inputs, cutoff or SETTLEMENT_CUTOFF,
+                                           tidal_berth_sheet_desk.cohort_backcheck())
+        except SettlementError as exc:
+            raise HTTPException(404 if str(exc) == 'release_not_found' else 422, str(exc)) from exc
+        return Response(export_settlement_csv(statement), media_type='text/csv; charset=utf-8', headers={
+            'Content-Disposition': f'attachment; filename="bargebill-settlement-v{version}.csv"', 'Cache-Control': 'no-store',
+        })
+
+    @app.get('/api/releases/{version}/settlement/reconciliation')
+    def release_settlement_reconciliation(version: int):
+        from .berth_settlement.register import reconciliation_by_release
+        result = reconciliation_by_release(SettlementRegister(mooring_register), version)
+        if not result['statements']:
+            raise HTTPException(404, '未找到该签发版本的结算单')
+        return result
+
+    @app.get('/api/settlements/{version}')
+    def settlement(version: int):
+        from .berth_settlement.register import read_settlement
+        result = read_settlement(SettlementRegister(mooring_register), version)
+        if result is None:
+            raise HTTPException(404, '未找到结算单')
+        return result
+
+    @app.post('/api/settlements')
+    def issue_settlement(request: SettlementRequest):
+        from .berth_settlement.contracts import SettlementError, SettlementInputError, StaleSettlement
+        from .berth_settlement.register import sign_settlement
+        try:
+            return sign_settlement(SettlementRegister(mooring_register), mooring_register, request.release_version,
+                                   tidal_berth_sheet_desk.settlement_inputs, request.cutoff or SETTLEMENT_CUTOFF,
+                                   request.document, request.expected_version, request.operator,
+                                   tidal_berth_sheet_desk.cohort_backcheck())
+        except StaleSettlement as exc:
+            raise HTTPException(409, str(exc)) from exc
+        except SettlementInputError as exc:
+            raise HTTPException(422, str(exc)) from exc
+        except SettlementError as exc:
+            raise HTTPException(422, str(exc)) from exc
 
     @app.post('/api/releases')
     def issue(request: PublishRequest):

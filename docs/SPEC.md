@@ -6,6 +6,14 @@
 | `tide_gap` | 距适航潮窗/小时 | 0–7 |
 | `unload_rate` | 卸载速率/m³-h | 24–130 |
 
+## 结算
+
+签发计划逐行冻结「预计占泊半小时数」、按当时可见读数算出的计划卸载量，以及**同类**回验的绝对误差带；`allowed = forecast + 同类误差带`。结算不重训模型，也不改冻结值。实绩录入离泊时刻 `unberthed_at`、实占半小时数 `occupied_half_hours`、卸载起止与收件时刻 `tide_slip_received`。结算截止 `cutoff` 之后的收件不进入本单，转下一张补结单；已签结算单永不改写，后续只补未结单据。
+
+停航只在**有凭据**且落在**实占区间内**的时段扣时。停航与卸载重叠时按慢卸超出量判定：正常节奏的卸载即使处在停航窗内仍计入工班计责，只有超出计划卸载量的慢卸部分才作为停航扣时，既不把慢卸算成停航，也不把停航算给工班；重叠的两段停航先并集，同一小时只扣一次。缺卸载实绩时该单挂账，不臆断重叠。
+
+缺同类回验时该行挂账（`accrued`），不借用总体或其他分类的误差；同类回验补齐后可按原冻结预测释放。超时 = `max(0, 实占 − 扣时 − 允许)`。结算单同时给出实占、扣时、计责与允许时长，并按行对账（`occupied − deducted = chargeable`）。
+
 原始单据列依次为 `voyage_manifest, manifest_revision, wharf_sector, hull_class, declared_at, port_received, sail_tide_limit, shift_slots, dredge_rank, water_gauge_pending, navigator_signed, harbour_shift`，回执列为 `voyage_manifest, manifest_revision, unberthed_at, tide_slip_received, occupied_half_hours`。接收端也识别接口的通用列名。业务单号和修订为业务键，保留单号前导零。时间要求偏移量并归一 UTC。`observed_at` 是现场事实发生点，`received_at` 是系统可用点。当前单据按冻结时刻选择可见修订。历史单据按首份单据的观测时刻再加 1.5 小时冻结预测输入，回传结果按训练或验证截止确认。标签需晚于读数，重复取值不同的结果退回查验。训练截止与回验开始之间保留两天隔离。
 
 ## 估计与回验
